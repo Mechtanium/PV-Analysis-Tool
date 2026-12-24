@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+
+The page reads energy profiles from PERD's file manager. The three operations keep their names, parameters and answers. The page needs perd-worker 0.10.
+
+### Changed
+
+- **The page reads energy profiles**, PERD's shared data type with the time, the demand, the PV output and the EV charging, picked with the **Energy profile** button from the files its user may use. PERD asks for the columns and units on the upload, checks the file and converts the power to kW. The button replaces the upload of CSV and Excel files and the page's own column mapping.
+- The time stamps set the resolution instead of the number of rows. Finer steps, quarter hours for example, are averaged.
+
+### Added
+
+- **Result pages.** An analysis and a sizing leave a page in the project's Results with their inputs, figures, charts and tables. It opens without a workspace and can be shared.
+- **Save this profile as a file** writes the current profile in the form that the page reads.
+
 ## 0.1.0
 
 The first version brings the PV-BESS Analysis and PV-BESS Sizing tabs of the PV-BESS Tool's web app to PERD, on its `pvbess` engine (2.0.0b1).

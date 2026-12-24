@@ -153,3 +153,32 @@ def test_the_sizing_refuses_bad_bounds(csv):
 def test_empty_profiles_are_refused():
     with pytest.raises(ValueError, match="no numeric rows"):
         asyncio.run(workflow.run_analysis("demand_kw,pv_kw,ev_kw\n", **defaults("run_analysis")))
+
+
+def test_runs_leave_their_results(csv):
+    from perd_results import check
+    from perdlit.results import Recorder, check_results
+
+    assert check_results(workflow.workflow) == ["PV-BESS analysis", "PV-BESS sizing"]
+
+    def left(operation, outputs):
+        recorder = Recorder([layout for layout in workflow.workflow.results if layout.operation == operation], {})
+        for output in outputs:
+            recorder.push(output)
+        ((_, raw),) = recorder.documents()
+        document = json.loads(raw)
+        check(document)
+        return document["visuals"]
+
+    answer = asyncio.run(workflow.run_analysis(csv, **defaults("run_analysis", data_resolution_min=60)))
+    visuals = left("run_analysis", [answer])
+    bills = next(v["data"] for v in visuals if v["type"] == "bar_chart")
+    assert bills["x"] == ["No PV, no BESS", "PV", "PV and BESS"]
+    assert bills["series"][0]["y"][2] == json.loads(answer)["summary"]["bill_pv_bess"]
+    assert len(next(v["data"] for v in visuals if v["type"] == "table")["rows"]) == 5
+
+    items = asyncio.run(collect(workflow.run_sizing(csv, **defaults("run_sizing", **COARSE))))
+    visuals = left("run_sizing", items)
+    sized = json.loads(items[-1][3])
+    assert visuals[1]["data"]["value"] == f"{sized['pv_size_kwp']:.1f} kWp"
+    assert sum(v["type"] == "bar_chart" for v in visuals) == 2

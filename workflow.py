@@ -640,3 +640,17 @@ async def run_sizing(
         if not task.done():
             cancelled.set()
             task.add_done_callback(lambda finished: finished.cancelled() or finished.exception())
+
+
+@workflow.result(run_analysis, title="PV-BESS analysis", columns=12)
+def analysis_report(run):
+    import reports
+
+    reports.analysis(run)
+
+
+@workflow.result(run_sizing, title="PV-BESS sizing", columns=12, retain={"kind_field": 0, "keep": {"progress": 1}})
+def sizing_report(run):
+    import reports
+
+    reports.sizing(run)
