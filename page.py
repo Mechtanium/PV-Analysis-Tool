@@ -481,7 +481,7 @@ with pl.toolbar:
             filename="pv-bess-sizing.json" if sizing else "pv-bess-analysis.json",
             mime="application/json",
             icon="export",
-            key="export",
+            key="export_results",
         )
 
 with pl.statusbar:
