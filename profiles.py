@@ -1,4 +1,4 @@
-r"""One year of household power for the PV-BESS Tool: generated, uploaded or resampled.
+r"""One year of household power for the PV-BESS Tool: generated, read from a file or resampled.
 
 A profile holds three columns of power in kW (household demand, PV generation and EV
 charging) sampled at a fixed resolution of 10, 30 or 60 minutes. The generators are
@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from typing import Callable
+from datetime import datetime
+from typing import Any
 
 import numpy as np
 
@@ -488,17 +490,53 @@ def parse_csv(text: str) -> list[list[float]]:
     return rows
 
 
-def read_table(filename: str, data: bytes) -> list[list[float]]:
-    """Numeric rows of an uploaded ``.csv`` or ``.xlsx`` file (the first sheet)."""
-    if filename.lower().endswith(".xlsx"):
-        from pvbess.web import _read_xlsx
+def _minutes(record: dict[str, Any]) -> float:
+    """The record's time in minutes, from its ``hours`` or its ``time``."""
+    if record.get("hours") is not None:
+        return float(record["hours"]) * 60
+    moment = datetime.fromisoformat(record["time"]).replace(tzinfo=None)
+    return (moment - datetime(1900, 1, 1)).total_seconds() / 60
 
-        return [[0.0 if v is None else float(v) for v in row] for row in _read_xlsx(data)]
-    return parse_csv(data.decode("utf-8-sig", errors="replace"))
+
+def from_records(records: Iterable[dict[str, Any]], name: str) -> Profile:
+    """The profile of an energy profile, PERD's shared data type for power over time.
+
+    PERD has checked the file and converted its power to kW. The time stamps give the
+    resolution, which must be even over the file. A step finer than 10 minutes, or between
+    the resolutions that the tool accepts, is averaged to the next coarser one. A missing
+    column, or an empty value in it, reads zero.
+
+    Raises ``ValueError`` with a message for the file's owner.
+    """
+    kept = sorted(((_minutes(r), r) for r in records), key=lambda pair: pair[0])
+    if len(kept) < 2:
+        raise ValueError("It needs two time steps at least.")
+    times = np.array([t for t, _ in kept])
+    steps = np.diff(times)
+    step = float(steps[0])
+    uneven = np.flatnonzero(np.abs(steps - step) > 1e-6)
+    if step <= 0 or uneven.size:
+        first = kept[int(uneven[0]) if uneven.size else 0][1]
+        at = first.get("time") or f"{first['hours']:g} h"
+        raise ValueError(f"Its time steps are uneven after {at}. The tool needs one record per step, without gaps.")
+    target = next((r for r in RESOLUTIONS if abs(r / step - round(r / step)) < 1e-9), None)
+    if target is None:
+        raise ValueError(f"Its time step is {step:g} minutes, and the tool takes steps that divide 10, 30 or 60 minutes.")
+
+    def column(kind: str) -> np.ndarray:
+        values = np.array([r.get(kind) or 0.0 for _, r in kept], dtype=float)
+        block = round(target / step)
+        return values[: values.size // block * block].reshape(-1, block).mean(axis=1)
+
+    return from_columns(*(column(kind) for kind in KINDS), name, resolution=target)
 
 
-def column_count(rows: list[list[float]]) -> int:
-    return max((len(row) for row in rows), default=0)
+def to_records(profile: Profile) -> list[dict[str, float]]:
+    """The profile as an energy profile, in the form that ``from_records`` reads."""
+    columns = [np.round(getattr(profile, kind), 4).tolist() for kind in KINDS]
+    return [
+        {"hours": round(i * profile.resolution / 60, 4), **dict(zip(KINDS, row))} for i, row in enumerate(zip(*columns))
+    ]
 
 
 def map_columns(

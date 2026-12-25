@@ -87,14 +87,49 @@ def test_resampling_keeps_the_energy_and_refuses_finer_steps():
         pf.resample(profile, 10)
 
 
-def test_uploaded_columns_are_clipped_and_mapped():
-    rows = pf.parse_csv("demand,pv,ev,extra\n1.5,-0.2,0,9\n2,1,0.5,9\n")
-    assert pf.column_count(rows) == 4
-    demand, pv, ev = pf.map_columns(rows, 0, 1, None)
-    profile = pf.from_columns(demand, pv, ev, "upload.csv", fallback_resolution=60)
-    assert profile.resolution == 60 and profile.clipped == 1
-    np.testing.assert_array_equal(profile.pv, [0.0, 1.0])
-    np.testing.assert_array_equal(profile.ev, [0.0, 0.0])
+def quarter_hours(count, **values):
+    return [{"time": f"2025-01-01T{i // 4:02}:{15 * (i % 4):02}:00", **values, "demand": float(i)} for i in range(count)]
+
+
+def test_the_time_stamps_of_a_file_give_its_resolution():
+    # Quarter hours are averaged to the next resolution that the tool accepts.
+    profile = pf.from_records(quarter_hours(8, pv=-0.2, ev=None), "home.json")
+    assert (profile.resolution, profile.name) == (30, "home.json")
+    np.testing.assert_allclose(profile.demand, [0.5, 2.5, 4.5, 6.5])
+    np.testing.assert_array_equal(profile.pv, np.zeros(4))
+    np.testing.assert_array_equal(profile.ev, np.zeros(4))
+    assert profile.clipped == 4
+    # Hours since the start do as well, in any order.
+    hours = [{"hours": h, "demand": h} for h in (2, 0, 1)]
+    assert pf.from_records(hours, "h.json").demand.tolist() == [0.0, 1.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    ("records", "message"),
+    [
+        ([], "two time steps"),
+        (quarter_hours(4)[:1], "two time steps"),
+        ([r for i, r in enumerate(quarter_hours(8)) if i != 5], "uneven after 2025-01-01T01:00:00"),
+        ([{"hours": 0, "demand": 1}, {"hours": 0, "demand": 1}], "uneven"),
+        ([{"hours": 0, "demand": 1}, {"hours": 2, "demand": 1}], "time step is 120 minutes"),
+        ([{"hours": 0, "demand": 1}, {"hours": 7 / 60, "demand": 1}], "time step is 7 minutes"),
+    ],
+)
+def test_a_file_the_tool_cannot_use_says_why(records, message):
+    with pytest.raises(ValueError, match=message):
+        pf.from_records(records, "x.json")
+
+
+def test_a_saved_profile_is_an_energy_profile_and_reads_back():
+    from perd_worker import WorkflowData
+
+    profile = pf.typical_example(30)
+    data = WorkflowData.from_records(pf.to_records(profile), type="energy-profile")
+    assert data.unit("demand") == "kW"
+    back = pf.from_records(data.records(), "x.json")
+    assert back.resolution == 30 and back.whole_days
+    for kind in pf.KINDS:
+        np.testing.assert_allclose(getattr(back, kind), getattr(profile, kind), atol=5e-5)
 
 
 def test_the_operations_read_back_the_csv_the_page_writes():

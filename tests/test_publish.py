@@ -5,6 +5,7 @@ dry-runs page.py against it. A failure here is a failed publish there.
 """
 
 import asyncio
+import json
 import struct
 import tomllib
 from pathlib import Path
@@ -145,3 +146,55 @@ def test_the_page_renders():
     summary = check_page("page", "workflow")
     assert [button["label"] for button in summary["buttons"]] == ["Run analysis", "Optimise night charging"]
     assert summary["registered_ops"] == ["optimize_night_charging", "run_analysis", "run_sizing"]
+
+
+def flat(node):
+    yield node
+    for child in node.get("children") or []:
+        yield from flat(child)
+
+
+class Page:
+    """The page of one session, to which files are given as in a local preview."""
+
+    def __init__(self):
+        from perdlit._context import Session
+        from perdlit._script import ScriptRunner
+
+        self.runner, self.session = ScriptRunner("page"), Session(id="s")
+
+    def draw(self, clicked=None) -> list[dict]:
+        from perdlit._runs import RunTable
+
+        tree = self.runner.run(self.session, RunTable(), clicked=clicked).tree()
+        nodes = [node for region in ("main", "sidebar") for node in flat(tree[region])]
+        assert not [node["body"] for node in nodes if node["type"] == "error"]
+        return nodes
+
+    def choose(self, name: str, content) -> list[dict]:
+        from perdlit._context import UploadedFile
+
+        button = next(node for node in self.draw() if node["type"] == "get_data")
+        assert (button["label"], button["data_type"]) == ("Energy profile", "energy-profile")
+        self.session.uploads[button["id"]] = UploadedFile(
+            name=name, type="application/json", data=json.dumps(content).encode()
+        )
+        return self.draw()
+
+
+def test_the_page_reads_an_energy_profile():
+    page = Page()
+    hours = 8760
+    page.choose("home.json", [{"hours": h, "demand": 0.5, "pv": 1.0, "ev": 0.25} for h in range(hours)])
+    profile = page.session.state["profile"]
+    assert (profile.name, profile.resolution, profile.steps) == ("home.json", 60, hours)
+    assert [profile.energy_kwh(kind) for kind in ("demand", "pv", "ev")] == [0.5 * hours, hours, 0.25 * hours]
+
+
+def test_the_page_keeps_its_profile_if_a_file_cannot_be_used():
+    page = Page()
+    nodes = page.choose("gaps.json", [{"hours": h, "demand": 1} for h in (0, 1, 3)])
+    assert any("gaps.json cannot be used" in str(n.get("body")) and "uneven after 1 h" in n["body"] for n in nodes)
+    assert page.session.state["profile"].name == "Typical example"
+    page.session.uploads.clear()
+    assert not any("cannot be used" in str(node.get("body")) for node in page.draw())

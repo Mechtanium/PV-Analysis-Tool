@@ -1,7 +1,7 @@
 """The PV-BESS Tool's page: the web app's Analysis and Sizing tools as two tabs.
 
 The sidebar holds the inputs both tools share, as the web app's left panel does: the data
-(an upload, the generators and the resolution), the battery, the PV, the economic
+(a file of the user's, the generators and the resolution), the battery, the PV, the economic
 assumptions, the tariff and the night charging. The tabs hold what is particular to each
 tool, its run button and its results. ``run_analysis``, ``run_sizing`` and
 ``optimize_night_charging`` run as jobs on the workspace, and the results are drawn from
@@ -41,7 +41,9 @@ MODE_HINTS = {
     "pv": "Keeps the BESS in the sidebar as it is and finds the best PV size.",
     "bess": "Keeps the PV size of the PV generator and finds the best BESS sizes.",
 }
-FILE_HELP = "One row per time step, demand, PV and EV in kW."
+FILE_HELP = "A year of the household's demand, with its PV output and EV charging"
+#: A year at a minute. The page holds the whole file while it averages the steps.
+MAX_RECORDS = 527_040
 
 state = pl.session_state
 state.setdefault("session_started", time.time())
@@ -142,41 +144,28 @@ with pl.sidebar:
     if state.get("message"):
         pl.markdown(f"⚠ {state['message']}")
 
-    upload = pl.file_uploader("Upload a CSV or Excel file", type=["csv", "xlsx"], key="upload", help=FILE_HELP)
-    if upload is not None and state.get("upload_id") != (upload.name, upload.size, hash(upload.data)):
-        state["upload_id"] = (upload.name, upload.size, hash(upload.data))
-        rows = pf.read_table(upload.name, upload.data)
-        if not rows:
-            state["upload_rows"] = None
-            state["message"] = f"{upload.name} holds no numeric rows."
+    file = pl.get_data("Energy profile", type="energy-profile", key="profile_file", help=FILE_HELP)
+    if file is None:
+        if state.pop("file", None) and state.get("message"):
+            state["message"] = None
             pl.rerun()
-        state["upload_rows"], state["upload_name"] = rows, upload.name
-        count = pf.column_count(rows)
-        pl.set_value("map_demand", "Column 1")
-        pl.set_value("map_pv", "Column 2" if count > 1 else "none")
-        pl.set_value("map_ev", "Column 3" if count > 2 else "none")
-        demand, pv, ev = pf.map_columns(rows, 0, 1 if count > 1 else None, 2 if count > 2 else None)
-        set_profile(pf.from_columns(demand, pv, ev, upload.name, fallback_resolution=profile.resolution))
-
-    rows = state.get("upload_rows")
-    if rows:
-        with pl.expander(f"Columns of {state['upload_name']}"):
-            count = pf.column_count(rows)
-            pl.table(
-                [{"#": i + 1, **{f"Col {c + 1}": row[c] if c < len(row) else "" for c in range(count)}} for i, row in enumerate(rows[:5])]
-            )
-            columns = [f"Column {c + 1}" for c in range(count)]
-            picked = [
-                pl.selectbox("Demand column", columns, key="map_demand"),
-                pl.selectbox("PV column", ["none", *columns], key="map_pv"),
-                pl.selectbox("EV column", ["none", *columns], key="map_ev"),
-            ]
-            if pl.action("Apply mapping", icon="check", key="apply_mapping"):
-                index = [None if label == "none" else columns.index(label) for label in picked]
-                demand, pv, ev = pf.map_columns(rows, *index)
-                set_profile(
-                    pf.from_columns(demand, pv, ev, state["upload_name"], fallback_resolution=profile.resolution)
-                )
+    elif state.get("file") is not file:
+        state["file"] = file
+        try:
+            if len(file) > MAX_RECORDS:
+                raise ValueError(f"It holds {len(file):,} records, and the tool takes {MAX_RECORDS:,} at most.")
+            read = pf.from_records(file.records(), file.name)
+        except ValueError as error:
+            state["message"] = f"{file.name} cannot be used. {error}"
+            pl.rerun()
+        set_profile(read)
+    pl.download(
+        "Save this profile as a file",
+        lambda: json.dumps(pf.to_records(profile)).encode(),
+        filename="energy-profile.json",
+        mime="application/json",
+        key="save_profile",
+    )
 
     resolution_label = pl.selectbox(
         "Data resolution",
@@ -492,7 +481,7 @@ with pl.toolbar:
             filename="pv-bess-sizing.json" if sizing else "pv-bess-analysis.json",
             mime="application/json",
             icon="export",
-            key="export",
+            key="export_results",
         )
 
 with pl.statusbar:

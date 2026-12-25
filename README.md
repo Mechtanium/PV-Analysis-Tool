@@ -13,7 +13,8 @@ On PERD it is the workflow `pv_bess_tool`, namely a Python API of three operatio
 | `workflow.py` | The three operations PERD serves, thin adapters over `pvbess`. |
 | `page.py` | The app page, written with perdlit. |
 | `views.py` | The page's result views, namely the cards, tables, charts and replacement timelines. |
-| `profiles.py` | The former web app's profile generators for the household demand, the PV output and the EV charging, ported from its JavaScript to NumPy, and the reading of uploaded CSV and Excel files. |
+| `reports.py` | The pages that runs leave in the project's results. |
+| `profiles.py` | The former web app's profile generators for the household demand, the PV output and the EV charging, ported from its JavaScript to NumPy, and the reading of energy profiles. |
 | `perd.toml` | The compute class (`small`) and the Store listing. |
 | `requirements.txt` | `pvbess` and NumPy. The build installs `perd-worker` itself. |
 | `favicon.ico` | The icon on the desktop and in the Store. `assets/` holds its SVG sources and `build_favicon.py`. |
@@ -30,7 +31,7 @@ In the PERD console, open your project, then **Workflows › Publish new**, past
 ```bash
 pip install perd
 export PERD_API_KEY=pak_...
-python -m perd workflow publish --git https://github.com/Mechtanium/PV-Analysis-Tool --name "PV-BESS Tool" --version 0.1.0
+python -m perd workflow publish --git https://github.com/Mechtanium/PV-Analysis-Tool --name "PV-BESS Tool" --version 0.2.0
 ```
 
 PERD builds the image from its own Dockerfile (`python:3.12-slim`, `requirements.txt`, then `perd-worker`), reads `perd.toml`, describes the contract, dry-runs the page and lists the version. API keys are issued under **Settings › Account › API keys** in the console. The repository needs nothing from PERD beyond the public `perd-worker` package, so any PERD project can publish it.
@@ -91,15 +92,39 @@ All three take `profiles_csv`, one year of power in kW in the columns `demand_kw
 
 ## The app page
 
-[`page.py`](page.py) gives the workflow a face. It is a **perdlit** page, the Streamlit-shaped UI library inside `perd-worker`, and it runs on the workspace's own compute. On a workspace's desktop, the workflow's icon opens it in a tab. The sidebar holds the data (an upload of CSV or Excel files with a column mapping, or the generators of the household demand, the PV output from a built-in clear-sky model or PVGIS, and the EV charging), the battery, the PV, the economic assumptions, the tariff and the night charging. The two tabs run the analysis and the sizing as jobs on the workspace, the same durable path a Python caller takes, and draw the results for all viewers of the page.
+[`page.py`](page.py) gives the workflow a face. It is a **perdlit** page, the Streamlit-shaped UI library inside `perd-worker`, and it runs on the workspace's own compute. On a workspace's desktop, the workflow's icon opens it in a tab. The sidebar holds the data ([an energy profile](#an-energy-profile-as-a-file) that its user picks from PERD's file manager, or the generators of the household demand, the PV output from a built-in clear-sky model or PVGIS, and the EV charging), the battery, the PV, the economic assumptions, the tariff and the night charging. The two tabs run the analysis and the sizing as jobs on the workspace, the same durable path a Python caller takes, and draw the results for all viewers of the page.
+
+### An energy profile as a file
+
+The **Energy profile** button opens PERD's file manager, and the page reads the file its user picks there. An energy profile is a data type shared by all workflows, a JSON list with one record per time step.
+
+```json
+[
+  {"time": "2025-01-01T00:00", "demand": 0.41, "pv": 0.0, "ev": 0.0},
+  {"time": "2025-01-01T00:30", "demand": 0.38, "pv": 0.0, "ev": 7.4}
+]
+```
+
+A file may have other column names and units, for example power in W. The upload window asks for them, and PERD converts the power to kW. A file without dates has `hours` since its start instead of `time`. The time steps must be even and without gaps, and they set the resolution. Steps that the tool does not accept, quarter hours for example, are averaged to the next coarser resolution. The tool reads the demand, the PV output and the EV charging, and an empty value or a missing column reads as zero. **Save this profile as a file** writes the current profile in the same form.
+
+A CSV or Excel table with a header row becomes such a file with pandas (Excel files also need `openpyxl`).
+
+```bash
+python -c "import pandas; pandas.read_csv('home.csv').to_json('home.json', orient='records')"
+python -c "import pandas; pandas.read_excel('home.xlsx').to_json('home.json', orient='records')"
+```
 
 PVGIS needs the workspace to reach the European Commission's PVGIS service, and without it the PV generator falls back to the built-in model and says so, as the former web app did. The sizing at the default bounds takes about a minute on the small compute class. Its progress bar follows the stream, and the step in progress names the battery and the scenario being sized.
+
+## The result pages
+
+An analysis and a sizing that end without an error leave a page in the project's **Results**, private to the person who started the run, if the workspace has a shared disk. The page of an analysis shows the bills, the five investments, the battery's health and a week in July. The page of a sizing shows the best sizes and the batteries over the project's life. The pages open at any time without a workspace, and [`reports.py`](reports.py) lays them out.
 
 ## Testing
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install "perd-worker[page]" pytest -r requirements.txt
+pip install "perd-worker[page]>=0.10" pytest -r requirements.txt
 pytest
 ```
 
@@ -113,6 +138,7 @@ python -m perd_worker.serve --module workflow --name pv_bess_tool --port 50051
 
 ## Differences from the former web app
 
+- The page reads JSON files instead of CSV and Excel files, because PERD's file manager takes JSON.
 - The Home view is left out, and its notes on the data, the resources and the assumptions sit in an expander under each tab.
 - The PDF report gives way to an **Export results** download of the JSON in the toolbar.
 - The battery-only analysis sends a nominal PV size of 1 kWp instead of 0, because `pvbess` 2.0.0b1 divides by the PV size for the required subsidy of the PV and fails on 0. The engine zeroes the PV profile of this system, so the battery results do not depend on the size, and the PV rows of the cost-benefit table are left out.
